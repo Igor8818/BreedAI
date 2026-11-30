@@ -271,6 +271,21 @@ class ModelAndStateUnitTest {
         for ((r, g, b) in listOf(Triple(95, 72, 58), Triple(130, 105, 85))) {
             val pxSecoEscuro = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             val gridSecoEscuro = IntArray(w * h) { pxSecoEscuro }
+            val clsSemComp = ObjectDetectorHelper.refinarClasseDoencaPorMorfologiaCor(
+                classIdx = 0,
+                probBest = 0.85f,
+                probClass0 = 0.85f,
+                pixels = gridSecoEscuro,
+                width = w,
+                height = h,
+                x1Tensor = 10f,
+                y1Tensor = 10f,
+                x2Tensor = 90f,
+                y2Tensor = 90f,
+                probClass3 = 0f
+            )
+            assertEquals("PodridaoParda escura com probClass3=0 deve manter 0 para RGB($r,$g,$b)", 0, clsSemComp)
+
             val clsSeco = ObjectDetectorHelper.refinarClasseDoencaPorMorfologiaCor(
                 classIdx = 0,
                 probBest = 0.85f,
@@ -281,7 +296,8 @@ class ModelAndStateUnitTest {
                 x1Tensor = 10f,
                 y1Tensor = 10f,
                 x2Tensor = 90f,
-                y2Tensor = 90f
+                y2Tensor = 90f,
+                probClass3 = 0.12f
             )
             assertEquals("Esperado VassouraBruxa (3) para RGB($r,$g,$b)", 3, clsSeco)
         }
