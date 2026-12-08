@@ -46,7 +46,7 @@ Plataforma Android nativa **100% standalone, offline-first e independente de ser
       </td>
       <td align="center" width="33%">
         <b>Detecção YOLO On-Device</b><br/><br/>
-        <img src="docs/assets/screen_deteccao_yolo.png" width="230" alt="Detecção YOLOv8 em Campo" />
+        <img src="docs/assets/screen_deteccao_yolo.jpg" width="230" alt="Detecção YOLOv8 em Campo" />
         <br/><sub>Inferência em tempo real + snap geométrico e auditoria pós-foto</sub>
       </td>
     </tr>
@@ -141,7 +141,7 @@ flowchart TD
 
 ```text
 app/src/main/java/com/igor/breedai/
-├── MainActivity.kt                              # Shell principal, TopAppBar, NavigationBar e orquestração da UI
+├── MainActivity.kt                              # Activity de entrada, ciclo de vida, atalho de volume e diagnóstico
 ├── data/
 │   ├── ModelConfig.kt                           # Catálogo de modelos embutidos, manifesto .zip e labels
 │   ├── PontoFormulario.kt                       # Entidade de linha da planilha de campo
@@ -150,6 +150,7 @@ app/src/main/java/com/igor/breedai/
 ├── viewmodel/
 │   └── BreedAIViewModel.kt                      # MVVM ViewModel + StateFlow (BreedAIUiState) e reconciliação
 └── userinterface/
+    ├── BreedAIAppShell.kt                       # Shell principal Compose, TopAppBar, NavigationBar e orquestração das abas
     ├── ComponentesFieldBook.kt                  # Câmera fullscreen, Estado Fenotípico, Rendimento e Traits
     ├── TelaInicioPassoAPasso.kt                 # Hub inicial, multi-coletas e atalhos do ensaio
     ├── TelaFormularioFieldBook.kt               # Modo Rota sequencial guiado por planilha .xlsx/.csv
@@ -159,7 +160,10 @@ app/src/main/java/com/igor/breedai/
     ├── TelaEdicaoDados.kt                       # Resumo, ranking por tratamento, revisão e exportação CSV/ZIP
     ├── TelaRevisaoCaptura.kt                    # Auditoria geométrica pós-foto (snap, toque, resize e reclassificação)
     └── util/
-        ├── ObjectDetectorHelper.kt              # Engine universal TFLite (Letterbox, YOLO/End2End/INT8, NMS multi-classe)
+        ├── ObjectDetectorHelper.kt              # Orquestrador TFLite multi-arquitetura (SSD, YOLO, End2End, INT8/FLOAT32)
+        ├── YoloPostProcessor.kt                 # Decodificação YOLO/EfficientDet, Letterbox, IoU e NMS multi-classe
+        ├── TfliteMetadataExtractor.kt           # Extração de labels/task (ZIP/FlatBuffer Ultralytics/YAML) e inspeção TFLite
+        ├── CacaoDiseaseHeuristics.kt            # Heurísticas morfocolorimétricas isoladas para doenças do cacaueiro
         ├── ImportadorPlanilhaUniversal.kt       # Parser offline nativo para .xlsx (ZIP+SAX) e .csv/.tsv
         ├── PersistenciaLocalRegistros.kt        # Armazenamento atômico JSON e SharedPreferences
         ├── FileUtils.kt                         # Exportação CSV UTF-8 BOM, ZIP via streaming e FileProvider

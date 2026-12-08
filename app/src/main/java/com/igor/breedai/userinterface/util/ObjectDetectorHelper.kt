@@ -18,17 +18,10 @@ import org.tensorflow.lite.task.vision.detector.Detection
 import org.tensorflow.lite.task.vision.detector.ObjectDetector
 import java.io.File
 import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.zip.ZipInputStream
-import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * Helper de detecção universal que usa APENAS o Interpreter direto do TFLite.
@@ -510,11 +503,12 @@ class ObjectDetectorHelper(
 
         try {
             // 1. Prepara buffer de entrada via Letterbox Isomórfico (e rotação em 1 único passo sem copiar bitmap)
-            val scale = min(inputWidth.toFloat() / imgW, inputHeight.toFloat() / imgH)
-            val newW = kotlin.math.round(imgW * scale).toInt().coerceAtLeast(1)
-            val newH = kotlin.math.round(imgH * scale).toInt().coerceAtLeast(1)
-            val padX = (inputWidth - newW) / 2f
-            val padY = (inputHeight - newH) / 2f
+            val lbGeom = YoloPostProcessor.computeLetterboxGeometry(imgW, imgH, inputWidth, inputHeight)
+            val scale = lbGeom.scale
+            val newW = lbGeom.newWidth
+            val newH = lbGeom.newHeight
+            val padX = lbGeom.padX
+            val padY = lbGeom.padY
 
             var lbBitmap = letterboxBitmap
             if (lbBitmap == null || lbBitmap.width != inputWidth || lbBitmap.height != inputHeight) {
@@ -547,16 +541,14 @@ class ObjectDetectorHelper(
                         val score = cat.score
                         if (score < scoreThreshold) continue
                         val r = tvDet.boundingBox
-                        val left   = ((r.left - padX) / scale).coerceIn(0f, imgW)
-                        val top    = ((r.top - padY) / scale).coerceIn(0f, imgH)
-                        val right  = ((r.right - padX) / scale).coerceIn(0f, imgW)
-                        val bottom = ((r.bottom - padY) / scale).coerceIn(0f, imgH)
-                        if (right <= left || bottom <= top) continue
+                        val rect = YoloPostProcessor.mapTensorBoxToImageRect(
+                            r.left, r.top, r.right, r.bottom, padX, padY, scale, imgW, imgH
+                        ) ?: continue
                         val label = cat.label.trim().takeIf { it.isNotBlank() && it != "???" }
                             ?: resolverRotuloClasse(cat.index)
                         finalDetections.add(
                             Detection.create(
-                                RectF(left, top, right, bottom),
+                                rect,
                                 listOf(Category.create(label, label, score))
                             )
                         )
@@ -697,23 +689,17 @@ class ObjectDetectorHelper(
                     val ymax = locations[0][i][2]
                     val xmax = locations[0][i][3]
 
-                    val x1Tensor = xmin * inputWidth
-                    val y1Tensor = ymin * inputHeight
-                    val x2Tensor = xmax * inputWidth
-                    val y2Tensor = ymax * inputHeight
-
-                    val left   = ((x1Tensor - padX) / scale).coerceIn(0f, imgW)
-                    val top    = ((y1Tensor - padY) / scale).coerceIn(0f, imgH)
-                    val right  = ((x2Tensor - padX) / scale).coerceIn(0f, imgW)
-                    val bottom = ((y2Tensor - padY) / scale).coerceIn(0f, imgH)
-
-                    if (right <= left || bottom <= top) continue
+                    val rect = YoloPostProcessor.mapTensorBoxToImageRect(
+                        xmin * inputWidth, ymin * inputHeight,
+                        xmax * inputWidth, ymax * inputHeight,
+                        padX, padY, scale, imgW, imgH
+                    ) ?: continue
 
                     val label = resolverRotuloClasse(classIdx)
 
                     finalDetections.add(
                         Detection.create(
-                            RectF(left, top, right, bottom),
+                            rect,
                             listOf(Category.create(label, label, score))
                         )
                     )
@@ -757,21 +743,18 @@ class ObjectDetectorHelper(
                 )
                 val nmsResult = nmsMultiClasse(decoded).take(maxResults)
                 for (box in nmsResult) {
-                    val x1Tensor = (box[0] - box[2] / 2f) * inputWidth
-                    val y1Tensor = (box[1] - box[3] / 2f) * inputHeight
-                    val x2Tensor = (box[0] + box[2] / 2f) * inputWidth
-                    val y2Tensor = (box[1] + box[3] / 2f) * inputHeight
-
-                    val left   = ((x1Tensor - padX) / scale).coerceIn(0f, imgW)
-                    val top    = ((y1Tensor - padY) / scale).coerceIn(0f, imgH)
-                    val right  = ((x2Tensor - padX) / scale).coerceIn(0f, imgW)
-                    val bottom = ((y2Tensor - padY) / scale).coerceIn(0f, imgH)
-                    if (right <= left || bottom <= top) continue
+                    val rect = YoloPostProcessor.mapTensorBoxToImageRect(
+                        (box[0] - box[2] / 2f) * inputWidth,
+                        (box[1] - box[3] / 2f) * inputHeight,
+                        (box[0] + box[2] / 2f) * inputWidth,
+                        (box[1] + box[3] / 2f) * inputHeight,
+                        padX, padY, scale, imgW, imgH
+                    ) ?: continue
 
                     val label = resolverRotuloClasse(box[5].toInt())
                     finalDetections.add(
                         Detection.create(
-                            RectF(left, top, right, bottom),
+                            rect,
                             listOf(Category.create(label, label, box[4]))
                         )
                     )
@@ -1104,12 +1087,9 @@ class ObjectDetectorHelper(
             val x2Tensor = (box[0] + box[2] / 2f) * inputWidth
             val y2Tensor = (box[1] + box[3] / 2f) * inputHeight
 
-            val left   = ((x1Tensor - padX) / scale).coerceIn(0f, imgW)
-            val top    = ((y1Tensor - padY) / scale).coerceIn(0f, imgH)
-            val right  = ((x2Tensor - padX) / scale).coerceIn(0f, imgW)
-            val bottom = ((y2Tensor - padY) / scale).coerceIn(0f, imgH)
-
-            if (right <= left || bottom <= top) continue
+            val rect = YoloPostProcessor.mapTensorBoxToImageRect(
+                x1Tensor, y1Tensor, x2Tensor, y2Tensor, padX, padY, scale, imgW, imgH
+            ) ?: continue
 
             val rawClassIdx = box[5].toInt()
             val classIdx = if (aplicarHeuristicaCacau) {
@@ -1134,7 +1114,7 @@ class ObjectDetectorHelper(
 
             detections.add(
                 Detection.create(
-                    RectF(left, top, right, bottom),
+                    rect,
                     listOf(Category.create(label, label, box[4]))
                 )
             )
@@ -1255,7 +1235,7 @@ class ObjectDetectorHelper(
 
     companion object {
         private val FLOAT_NORM_LUT = FloatArray(256) { it / 255f }
-        val DEFAULT_4CLASS_DOENCA_LABELS = listOf("PodridaoParda", "Moniliase", "Sadio", "VassouraBruxa")
+        val DEFAULT_4CLASS_DOENCA_LABELS = CacaoDiseaseHeuristics.DEFAULT_4CLASS_DOENCA_LABELS
 
         internal fun copiarSaidaPlanaParaMatriz(
             buffer: ByteBuffer,
@@ -1267,285 +1247,30 @@ class ObjectDetectorHelper(
             quantZeroPoint: Int = 0,
             scratchBytes: ByteArray? = null,
             scratchFloats: FloatArray? = null
-        ) {
-            if (dim1 <= 0 || dim2 <= 0) return
-            buffer.rewind()
-            val total = dim1 * dim2
-            if (dataType == DataType.UINT8 || dataType == DataType.INT8) {
-                val bytes = if (scratchBytes != null && scratchBytes.size >= total) scratchBytes else ByteArray(total)
-                buffer.get(bytes, 0, total)
-                val isUint8 = dataType == DataType.UINT8
-                var offset = 0
-                for (r in 0 until dim1) {
-                    val row = dest[r]
-                    for (c in 0 until dim2) {
-                        val b = bytes[offset++]
-                        val q = if (isUint8) (b.toInt() and 0xFF) else b.toInt()
-                        row[c] = (q - quantZeroPoint) * quantScale
-                    }
-                }
-            } else {
-                val floats = if (scratchFloats != null && scratchFloats.size >= total) scratchFloats else FloatArray(total)
-                buffer.asFloatBuffer().get(floats, 0, total)
-                var offset = 0
-                for (r in 0 until dim1) {
-                    System.arraycopy(floats, offset, dest[r], 0, dim2)
-                    offset += dim2
-                }
-            }
-        }
+        ) = YoloPostProcessor.copiarSaidaPlanaParaMatriz(
+            buffer, dataType, dim1, dim2, dest, quantScale, quantZeroPoint, scratchBytes, scratchFloats
+        )
 
-        fun isTfliteFlatBuffer(bytes: ByteArray): Boolean {
-            return bytes.size >= 8 && String(bytes, 4, 4, Charsets.US_ASCII) == "TFL3"
-        }
+        fun isTfliteFlatBuffer(bytes: ByteArray): Boolean =
+            TfliteMetadataExtractor.isTfliteFlatBuffer(bytes)
 
         internal fun buildQuantLutForParams(
             type: DataType,
             rawScale: Float,
             zp: Int
-        ): ByteArray? {
-            if (type != DataType.UINT8 && type != DataType.INT8) return null
-            val qMin = if (type == DataType.UINT8) 0 else -128
-            val qMax = if (type == DataType.UINT8) 255 else 127
+        ): ByteArray? = YoloPostProcessor.buildQuantLutForParams(type, rawScale, zp)
 
-            if (rawScale <= 0f || (type == DataType.UINT8 && rawScale in 0.99f..1.01f && zp == 0)) {
-                return ByteArray(256) { v ->
-                    val q = if (type == DataType.UINT8) v else (v - 128)
-                    q.toByte()
-                }
-            }
+        fun extrairLabelsDeAsset(context: Context, assetName: String): List<String> =
+            TfliteMetadataExtractor.extrairLabelsDeAsset(context, assetName)
 
-            val minFloat = (qMin - zp) * rawScale
-            val maxFloat = (qMax - zp) * rawScale
-            val isSignedNormalized = minFloat < -0.25f && maxFloat <= 2.5f
-            val isRaw255Range = !isSignedNormalized && maxFloat > 10f
-
-            return ByteArray(256) { v ->
-                val real = when {
-                    isSignedNormalized -> (v / 127.5f) - 1.0f
-                    isRaw255Range -> v.toFloat()
-                    else -> v / 255f
-                }
-                (real / rawScale + zp).roundToInt().coerceIn(qMin, qMax).toByte()
-            }
-        }
-
-        fun extrairLabelsDeAsset(context: Context, assetName: String): List<String> {
-            return try {
-                val targetFile = File(context.cacheDir, assetName)
-                val assetFd = try { context.assets.openFd(assetName) } catch (_: Exception) { null }
-                val assetLen = assetFd?.length ?: -1L
-                assetFd?.close()
-                if (!targetFile.exists() || (assetLen > 0L && targetFile.length() != assetLen)) {
-                    context.assets.open(assetName).use { input ->
-                        FileOutputStream(targetFile).use { output -> input.copyTo(output) }
-                    }
-                }
-                extractLabelsFromFile(targetFile)
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-
-        fun inspecionarModeloArquivo(file: File): ModelInspectionReport {
-            if (!file.exists() || file.length() < 16L) {
-                return ModelInspectionReport(
-                    compativel = false,
-                    arquiteturaResumo = "Arquivo inválido",
-                    detalhesTecnicos = "Arquivo vazio ou muito pequeno.",
-                    avisoUsuario = "Este arquivo não contém um modelo TensorFlow Lite válido.",
-                    numClasses = 0,
-                    labelsExtraidas = emptyList()
-                )
-            }
-            val header = ByteArray(8)
-            try {
-                RandomAccessFile(file, "r").use { it.readFully(header) }
-            } catch (_: Exception) {
-                return ModelInspectionReport(
-                    compativel = false,
-                    arquiteturaResumo = "Erro de leitura",
-                    detalhesTecnicos = "Falha ao ler cabeçalho.",
-                    avisoUsuario = "Não foi possível ler o arquivo selecionado.",
-                    numClasses = 0,
-                    labelsExtraidas = emptyList()
-                )
-            }
-            if (!isTfliteFlatBuffer(header)) {
-                return ModelInspectionReport(
-                    compativel = false,
-                    arquiteturaResumo = "Formato inválido",
-                    detalhesTecnicos = "Assinatura TFL3 ausente.",
-                    avisoUsuario = "O arquivo não é um modelo TensorFlow Lite (.tflite) válido (assinatura TFL3 ausente).",
-                    numClasses = 0,
-                    labelsExtraidas = emptyList()
-                )
-            }
-
-            val labelsExtraidas = extractLabelsFromFile(file)
-            val taskExtraida = extrairTaskDeArquivo(file)
-            if (taskExtraida == "pose") {
-                return ModelInspectionReport(
-                    compativel = false,
-                    arquiteturaResumo = "Modelo de pontos-chave (Pose)",
-                    detalhesTecnicos = "Task pose",
-                    avisoUsuario = "Este modelo detecta pontos-chave (pose) e não caixas de objetos. Exporte um modelo de detecção ou segmentação.",
-                    numClasses = 0,
-                    labelsExtraidas = labelsExtraidas
-                )
-            }
-            var interp: Interpreter? = null
-            return try {
-                interp = Interpreter(file, Interpreter.Options().apply { setNumThreads(2) })
-                val inTensor = interp.getInputTensor(0)
-                val inShape = inTensor.shape()
-                val inType = inTensor.dataType()
-                val ehNhwc = inShape.size == 4 && inShape[3] == 3
-                val ehNchw = inShape.size == 4 && inShape[1] == 3 && inShape[3] > 3
-                if ((!ehNhwc && !ehNchw) || (inType != DataType.FLOAT32 && inType != DataType.UINT8 && inType != DataType.INT8)) {
-                    return ModelInspectionReport(
-                        compativel = false,
-                        arquiteturaResumo = "Entrada incompatível",
-                        detalhesTecnicos = "Input ${inShape.toList()} $inType",
-                        avisoUsuario = "Modelo incompatível com câmera RGB: entrada esperada [1, H, W, 3] ou [1, 3, H, W] FLOAT32/UINT8/INT8, mas o modelo espera ${inShape.toList()} ($inType).",
-                        numClasses = 0,
-                        labelsExtraidas = labelsExtraidas
-                    )
-                }
-
-                val numOutputs = interp.outputTensorCount
-                val inResumo = if (ehNchw) "${inShape[2]}x${inShape[3]} NCHW $inType" else "${inShape[1]}x${inShape[2]} $inType"
-                val isTwoOutSsd = numOutputs == 2 && isTwoOutputBoxAndScoresDetector(
-                    interp.getOutputTensor(0).shape(),
-                    interp.getOutputTensor(1).shape()
-                )
-                if (numOutputs >= 4 || isTwoOutSsd) {
-                    val labelsValidas = labelsExtraidas.filter { it != "???" && it.isNotBlank() }
-                    val prefixoArch = if (isTwoOutSsd) "SSD / EfficientDet" else "SSD"
-                    return ModelInspectionReport(
-                        compativel = true,
-                        arquiteturaResumo = "Modelo pronto para uso",
-                        detalhesTecnicos = "$prefixoArch ($inResumo) • ${labelsValidas.size} classes nos metadados",
-                        avisoUsuario = if (labelsValidas.isEmpty()) {
-                            "Compatível com a câmera, mas não trouxe nomes prontos. Escreva abaixo o que deseja contar."
-                        } else {
-                            "Compatível! Encontramos ${labelsValidas.size} tipos de itens que você pode marcar/desmarcar abaixo."
-                        },
-                        numClasses = labelsValidas.size.coerceAtLeast(1),
-                        labelsExtraidas = labelsExtraidas
-                    )
-                }
-
-                val outShape = interp.getOutputTensor(0).shape()
-                val outType = interp.getOutputTensor(0).dataType()
-                if (outShape.size == 2) {
-                    return ModelInspectionReport(
-                        compativel = false,
-                        arquiteturaResumo = "Modelo incompatível para contagem",
-                        detalhesTecnicos = "Classificador puro ${outShape.toList()}",
-                        avisoUsuario = "Este arquivo apenas dá um nome para a foto inteira e não consegue localizar nem contar frutos separados. Envie um modelo de detecção de objetos.",
-                        numClasses = outShape[1],
-                        labelsExtraidas = labelsExtraidas
-                    )
-                }
-
-                var segMaskChannels = 0
-                if (numOutputs == 2) {
-                    val outShape1 = interp.getOutputTensor(1).shape()
-                    if (outShape1.size == 4) {
-                        segMaskChannels = when {
-                            outShape1[3] in 1..128 && outShape1[1] > 8 -> outShape1[3]
-                            outShape1[1] in 1..128 && outShape1[3] > 8 -> outShape1[1]
-                            else -> 32
-                        }
-                    }
-                }
-
-                val isEnd2End = numOutputs == 1 && outShape.size == 3 && outShape[2] == 6 && outShape[1] in 1..1000
-                val isYoloRawTransposed = outShape.size == 3 && outShape[1] in 5..400 && outShape[2] > outShape[1]
-                val isYoloRawNormal = outShape.size == 3 && outShape[2] in 5..400 && outShape[1] > outShape[2]
-
-                if (!isEnd2End && !isYoloRawTransposed && !isYoloRawNormal) {
-                    return ModelInspectionReport(
-                        compativel = false,
-                        arquiteturaResumo = "Formato não compatível",
-                        detalhesTecnicos = "Saída ${outShape.toList()} ($outType)",
-                        avisoUsuario = "Este modelo usa um formato que não marca caixas na câmera (ex.: saída incompatível).",
-                        numClasses = 0,
-                        labelsExtraidas = labelsExtraidas
-                    )
-                }
-
-                val totalChannels = when {
-                    isYoloRawTransposed -> outShape[1]
-                    isYoloRawNormal -> outShape[2]
-                    else -> 0
-                }
-                val numAnchors = when {
-                    isYoloRawTransposed -> outShape[2]
-                    isYoloRawNormal -> outShape[1]
-                    else -> outShape[1]
-                }
-                val extraChannels = when {
-                    segMaskChannels > 0 && totalChannels > 4 + segMaskChannels -> segMaskChannels
-                    taskExtraida == "obb" && totalChannels > 5 -> 1
-                    else -> 0
-                }
-                val hasObj = !isEnd2End && extraChannels == 0 && taskExtraida != "obb" && (
-                    (labelsExtraidas.isNotEmpty() && totalChannels == 5 + labelsExtraidas.size) ||
-                    (numAnchors in setOf(25200, 6300, 10647, 15120) && labelsExtraidas.isEmpty() && totalChannels == 6)
-                )
-
-                val numClasses = when {
-                    isEnd2End -> labelsExtraidas.size.coerceAtLeast(1)
-                    else -> (totalChannels - (if (hasObj) 5 else 4) - extraChannels).coerceAtLeast(1)
-                }
-                val archNome = when {
-                    isEnd2End -> "YOLO End2End NMS"
-                    segMaskChannels > 0 -> "YOLO Segmentação (Caixas)"
-                    taskExtraida == "obb" -> "YOLO OBB"
-                    hasObj -> "YOLOv5 (Objectness)"
-                    else -> "YOLO Raw"
-                }
-                val avisoLabels = when {
-                    labelsExtraidas.isEmpty() && numClasses > 1 ->
-                        "Modelo compatível com $numClasses categorias, mas sem os nomes salvos no arquivo — informe os $numClasses nomes abaixo para separar na planilha."
-                    labelsExtraidas.isEmpty() ->
-                        "Modelo pronto para contar (1 categoria). Escreva abaixo o nome do objeto (ex: fruto, espiga, planta)."
-                    else ->
-                        "Compatível e pronto para uso! Identificamos ${labelsExtraidas.size} categoria(s) automaticamente."
-                }
-                ModelInspectionReport(
-                    compativel = true,
-                    arquiteturaResumo = "Modelo pronto para uso",
-                    detalhesTecnicos = "$archNome • Entrada $inResumo • Saída $outType • $numClasses classe(s)",
-                    avisoUsuario = avisoLabels,
-                    numClasses = numClasses,
-                    labelsExtraidas = labelsExtraidas
-                )
-            } catch (e: Exception) {
-                ModelInspectionReport(
-                    compativel = false,
-                    arquiteturaResumo = "Falha ao inicializar modelo",
-                    detalhesTecnicos = e.message?.take(140) ?: "Erro desconhecido",
-                    avisoUsuario = "Não foi possível abrir o modelo no interpretador TFLite: ${e.message?.take(120) ?: "arquivo incompatível"}",
-                    numClasses = 0,
-                    labelsExtraidas = labelsExtraidas
-                )
-            } finally {
-                interp?.close()
-            }
-        }
+        fun inspecionarModeloArquivo(file: File): ModelInspectionReport =
+            TfliteMetadataExtractor.inspecionarModeloArquivo(file)
 
         internal fun isModeloDoencaCacau(
             modelPath: String,
             modelLabels: List<String>,
             customLabels: List<String>
-        ): Boolean {
-            if (modelPath.contains("detector_doenca", ignoreCase = true)) return true
-            val todas = (modelLabels + customLabels).map { it.trim().lowercase() }
-            return todas.any { it == "vassourabruxa" || it == "podridaoparda" || it == "moniliase" }
-        }
+        ): Boolean = CacaoDiseaseHeuristics.isModeloDoencaCacau(modelPath, modelLabels, customLabels)
 
         fun resolverRotuloPorIndice(
             classIdx: Int,
@@ -1554,36 +1279,9 @@ class ObjectDetectorHelper(
             customLabels: List<String>,
             fallbackDefault: String,
             modelPath: String = ""
-        ): String {
-            if (modelLabels.isNotEmpty()) {
-                val hasLeadingPlaceholder = modelLabels.firstOrNull() == "???"
-                val efetivoIdx = if (hasLeadingPlaceholder) classIdx + 1 else classIdx
-                val candidato = modelLabels.getOrNull(efetivoIdx)?.trim()
-                if (!candidato.isNullOrEmpty() && candidato != "???") {
-                    return candidato
-                }
-            }
-
-            val ehDoencaCacau = numClasses == 4 && isModeloDoencaCacau(modelPath, modelLabels, customLabels)
-            if (ehDoencaCacau) {
-                val especificos = customLabels.filter { lbl ->
-                    val low = lbl.trim().lowercase()
-                    low.isNotEmpty() && low != "cacau" && low != "fruto" && low != "objeto"
-                }
-                if (especificos.size >= 4) {
-                    especificos.getOrNull(classIdx)?.let { return it }
-                }
-                DEFAULT_4CLASS_DOENCA_LABELS.getOrNull(classIdx)?.let { return it }
-            }
-
-            if (numClasses > 1) {
-                customLabels.getOrNull(classIdx)?.takeIf { it.isNotBlank() }?.let { return it }
-                return "classe_$classIdx"
-            }
-
-            customLabels.firstOrNull { it.isNotBlank() }?.let { return it }
-            return fallbackDefault.ifBlank { "objeto" }
-        }
+        ): String = TfliteMetadataExtractor.resolverRotuloPorIndice(
+            classIdx, numClasses, modelLabels, customLabels, fallbackDefault, modelPath
+        )
 
         internal fun decodeYoloRawCandidates(
             out: Array<FloatArray>,
@@ -1595,114 +1293,9 @@ class ObjectDetectorHelper(
             scoreThreshold: Float,
             hasObjectness: Boolean = false,
             minBoxNorm: Float = 0.004f
-        ): List<FloatArray> {
-            if (numAnchors <= 0 || numClasses <= 0) return emptyList()
-            val lastIdx = numAnchors - 1
-            val midIdx = numAnchors / 2
-            val classOffset = if (hasObjectness) 5 else 4
-
-            fun readVal(coordOrClass: Int, anchor: Int): Float =
-                if (transposed) out[coordOrClass][anchor] else out[anchor][coordOrClass]
-
-            val sampleIndices = LinkedHashSet<Int>(68).apply {
-                add(0)
-                add(midIdx)
-                add(lastIdx)
-                val step = max(1, numAnchors / 64)
-                var idx = 0
-                while (idx < numAnchors) {
-                    add(idx)
-                    idx += step
-                }
-            }
-
-            var maxSampleCoord = 0f
-            var minSampleScore = Float.MAX_VALUE
-            var maxSampleScore = -Float.MAX_VALUE
-            for (idx in sampleIndices) {
-                for (coord in 0..3) {
-                    val cv = readVal(coord, idx)
-                    if (cv > maxSampleCoord) maxSampleCoord = cv
-                }
-                if (hasObjectness) {
-                    val ov = readVal(4, idx)
-                    if (ov < minSampleScore) minSampleScore = ov
-                    if (ov > maxSampleScore) maxSampleScore = ov
-                }
-                for (c in 0 until numClasses) {
-                    val v = readVal(classOffset + c, idx)
-                    if (v < minSampleScore) minSampleScore = v
-                    if (v > maxSampleScore) maxSampleScore = v
-                }
-            }
-            val coordsArePixels = maxSampleCoord > 2.0f
-            val scaleX = if (coordsArePixels) 1f / inputWidth.coerceAtLeast(1).toFloat() else 1f
-            val scaleY = if (coordsArePixels) 1f / inputHeight.coerceAtLeast(1).toFloat() else 1f
-            val needsSigmoid = minSampleScore < -0.001f || maxSampleScore > 1.001f
-
-            val candidates = mutableListOf<FloatArray>()
-            for (i in 0 until numAnchors) {
-                val prob: Float
-                var bestClass = 0
-                val probClass0: Float
-
-                if (hasObjectness) {
-                    val rawObj = readVal(4, i)
-                    val objProb = if (needsSigmoid) sigmoidFn(rawObj) else rawObj.coerceIn(0f, 1f)
-                    if (objProb < scoreThreshold) continue
-
-                    var bestClsRaw = -Float.MAX_VALUE
-                    for (c in 0 until numClasses) {
-                        val s = readVal(5 + c, i)
-                        if (s > bestClsRaw) {
-                            bestClsRaw = s
-                            bestClass = c
-                        }
-                    }
-                    val clsProb = if (needsSigmoid) sigmoidFn(bestClsRaw) else bestClsRaw.coerceIn(0f, 1f)
-                    prob = (objProb * clsProb).coerceIn(0f, 1f)
-                    if (prob < scoreThreshold) continue
-                    val rawC0 = readVal(5, i)
-                    val c0Prob = if (needsSigmoid) sigmoidFn(rawC0) else rawC0.coerceIn(0f, 1f)
-                    probClass0 = (objProb * c0Prob).coerceIn(0f, 1f)
-                } else {
-                    var rawScore = -Float.MAX_VALUE
-                    val rawClass0 = readVal(4, i)
-                    for (c in 0 until numClasses) {
-                        val s = readVal(4 + c, i)
-                        if (s > rawScore) {
-                            rawScore = s
-                            bestClass = c
-                        }
-                    }
-                    prob = if (needsSigmoid) sigmoidFn(rawScore) else rawScore.coerceIn(0f, 1f)
-                    if (prob < scoreThreshold) continue
-                    probClass0 = if (needsSigmoid) sigmoidFn(rawClass0) else rawClass0.coerceIn(0f, 1f)
-                }
-
-                val normCx = readVal(0, i) * scaleX
-                val normCy = readVal(1, i) * scaleY
-                val normW = readVal(2, i) * scaleX
-                val normH = readVal(3, i) * scaleY
-
-                if (normW > minBoxNorm && normH > minBoxNorm &&
-                    normW < 0.98f && normH < 0.98f &&
-                    normCx > 0.002f && normCy > 0.002f &&
-                    normCx < 0.998f && normCy < 0.998f
-                ) {
-                    if (numClasses == 4 && !hasObjectness) {
-                        val p0 = if (needsSigmoid) sigmoidFn(readVal(4, i)) else readVal(4, i).coerceIn(0f, 1f)
-                        val p1 = if (needsSigmoid) sigmoidFn(readVal(5, i)) else readVal(5, i).coerceIn(0f, 1f)
-                        val p2 = if (needsSigmoid) sigmoidFn(readVal(6, i)) else readVal(6, i).coerceIn(0f, 1f)
-                        val p3 = if (needsSigmoid) sigmoidFn(readVal(7, i)) else readVal(7, i).coerceIn(0f, 1f)
-                        candidates.add(floatArrayOf(normCx, normCy, normW, normH, prob, bestClass.toFloat(), p0, p1, p2, p3))
-                    } else {
-                        candidates.add(floatArrayOf(normCx, normCy, normW, normH, prob, bestClass.toFloat(), probClass0))
-                    }
-                }
-            }
-            return candidates
-        }
+        ): List<FloatArray> = YoloPostProcessor.decodeYoloRawCandidates(
+            out, numAnchors, numClasses, transposed, inputWidth, inputHeight, scoreThreshold, hasObjectness, minBoxNorm
+        )
 
         internal fun decodeYoloEnd2EndNms(
             out: Array<FloatArray>,
@@ -1710,107 +1303,18 @@ class ObjectDetectorHelper(
             inputWidth: Int,
             inputHeight: Int,
             scoreThreshold: Float
-        ): List<FloatArray> {
-            if (numRows <= 0) return emptyList()
-            val mid = numRows / 2
-            val last = numRows - 1
-            var maxSampleCoord = maxOf(
-                out[0][2], out[0][3],
-                out[mid][2], out[mid][3],
-                out[last][2], out[last][3]
-            )
-            for (i in 0 until numRows) {
-                if (out[i][4] > 0.005f) {
-                    maxSampleCoord = maxOf(maxSampleCoord, out[i][2], out[i][3])
-                }
-            }
-            val coordsArePixels = maxSampleCoord > 2.0f
-            val scaleX = if (coordsArePixels) 1f / inputWidth.coerceAtLeast(1).toFloat() else 1f
-            val scaleY = if (coordsArePixels) 1f / inputHeight.coerceAtLeast(1).toFloat() else 1f
+        ): List<FloatArray> = YoloPostProcessor.decodeYoloEnd2EndNms(
+            out, numRows, inputWidth, inputHeight, scoreThreshold
+        )
 
-            val candidates = mutableListOf<FloatArray>()
-            for (i in 0 until numRows) {
-                val x1 = (out[i][0] * scaleX).coerceIn(0f, 1f)
-                val y1 = (out[i][1] * scaleY).coerceIn(0f, 1f)
-                val x2 = (out[i][2] * scaleX).coerceIn(0f, 1f)
-                val y2 = (out[i][3] * scaleY).coerceIn(0f, 1f)
-                val score = out[i][4]
-                val cls = out[i][5].toInt().coerceAtLeast(0)
+        internal fun labelEquivalente(a: String, b: String): Boolean =
+            TfliteMetadataExtractor.labelEquivalente(a, b)
 
-                val w = x2 - x1
-                val h = y2 - y1
-                if (score >= scoreThreshold && w > 0.004f && h > 0.004f && w < 0.99f && h < 0.99f) {
-                    val cx = (x1 + x2) / 2f
-                    val cy = (y1 + y2) / 2f
-                    candidates.add(floatArrayOf(cx, cy, w, h, score.coerceIn(0f, 1f), cls.toFloat(), score))
-                }
-            }
-            return candidates
-        }
+        internal fun isTwoOutputBoxAndScoresDetector(shape0: IntArray, shape1: IntArray): Boolean =
+            YoloPostProcessor.isTwoOutputBoxAndScoresDetector(shape0, shape1)
 
-        private fun normalizarChaveLabel(s: String): String {
-            val nfd = java.text.Normalizer.normalize(
-                s.trim().lowercase(java.util.Locale.ROOT),
-                java.text.Normalizer.Form.NFD
-            )
-            return nfd.replace(Regex("\\p{M}+"), "")
-        }
-
-        internal fun labelEquivalente(a: String, b: String): Boolean {
-            val na = normalizarChaveLabel(a)
-            val nb = normalizarChaveLabel(b)
-            if (na.isEmpty() || nb.isEmpty()) return false
-            if (na == nb) return true
-            val aliases = mapOf(
-                "maca" to "apple",
-                "apple" to "maca",
-                "laranja" to "orange",
-                "orange" to "laranja"
-            )
-            return aliases[na] == nb
-        }
-
-        internal fun isTwoOutputBoxAndScoresDetector(shape0: IntArray, shape1: IntArray): Boolean {
-            if (shape0.size != 3 || shape1.size != 3) return false
-            if (shape0[0] != 1 || shape1[0] != 1) return false
-            if (shape0[1] != shape1[1] || shape0[1] < 100) return false
-            return (shape0[2] == 4 && shape1[2] >= 1) || (shape1[2] == 4 && shape0[2] >= 1)
-        }
-
-        internal fun generateEfficientDetAnchors(inputWidth: Int, inputHeight: Int): Array<FloatArray> {
-            val wIn = inputWidth.coerceAtLeast(32).toFloat()
-            val hIn = inputHeight.coerceAtLeast(32).toFloat()
-            val sq2 = sqrt(2.0).toFloat()
-            val invSq2 = (1.0 / sqrt(2.0)).toFloat()
-            val aspects = arrayOf(
-                1.0f to 1.0f,
-                sq2 to invSq2,
-                invSq2 to sq2
-            )
-            val list = ArrayList<FloatArray>(20000)
-            for (level in 3..7) {
-                val stride = 1 shl level
-                val gridH = (inputHeight + stride - 1) / stride
-                val gridW = (inputWidth + stride - 1) / stride
-                val baseSize = 3.0f * stride
-                for (y in 0 until gridH) {
-                    val yc = (y + 0.5f) * stride / hIn
-                    for (x in 0 until gridW) {
-                        val xc = (x + 0.5f) * stride / wIn
-                        for (o in 0..2) {
-                            val octScale = 2.0.pow(o / 3.0).toFloat()
-                            val s = baseSize * octScale
-                            for ((arW, arH) in aspects) {
-                                val ah = (s * arH) / hIn
-                                val aw = (s * arW) / wIn
-                                list.add(floatArrayOf(ah, aw, yc, xc))
-                            }
-                        }
-                    }
-                }
-            }
-            return list.toTypedArray()
-        }
+        internal fun generateEfficientDetAnchors(inputWidth: Int, inputHeight: Int): Array<FloatArray> =
+            YoloPostProcessor.generateEfficientDetAnchors(inputWidth, inputHeight)
 
         internal fun decodeEfficientDetTwoOutputs(
             scores: Array<FloatArray>,
@@ -1819,215 +1323,27 @@ class ObjectDetectorHelper(
             numClasses: Int,
             scoreThreshold: Float,
             allowedClassIndices: Set<Int> = emptySet()
-        ): List<FloatArray> {
-            val n = min(scores.size, min(boxes.size, anchors.size))
-            if (n <= 0 || numClasses <= 0) return emptyList()
-
-            val indicesToCheck = if (allowedClassIndices.isNotEmpty()) {
-                allowedClassIndices.filter { it in 0 until numClasses }.toIntArray()
-            } else {
-                IntArray(numClasses) { it }
-            }
-            if (indicesToCheck.isEmpty()) return emptyList()
-
-            var minSampleScore = Float.MAX_VALUE
-            var maxSampleScore = -Float.MAX_VALUE
-            val step = max(1, n / 64)
-            var sIdx = 0
-            while (sIdx < n) {
-                val row = scores[sIdx]
-                val cols = min(numClasses, row.size)
-                for (c in 0 until cols) {
-                    val v = row[c]
-                    if (v < minSampleScore) minSampleScore = v
-                    if (v > maxSampleScore) maxSampleScore = v
-                }
-                sIdx += step
-            }
-            val needsSigmoid = minSampleScore < -0.001f || maxSampleScore > 1.001f
-            val rawMin = if (needsSigmoid) {
-                -ln((1.0 / scoreThreshold.coerceIn(0.01f, 0.99f)) - 1.0).toFloat()
-            } else {
-                0f
-            }
-
-            val candidates = mutableListOf<FloatArray>()
-            for (i in 0 until n) {
-                val sRow = scores[i]
-                var bestClass = indicesToCheck[0]
-                var bestRaw = -Float.MAX_VALUE
-                for (c in indicesToCheck) {
-                    if (c < sRow.size) {
-                        val v = sRow[c]
-                        if (v > bestRaw) {
-                            bestRaw = v
-                            bestClass = c
-                        }
-                    }
-                }
-                if (needsSigmoid && bestRaw < rawMin) continue
-                val prob = if (needsSigmoid) sigmoidFn(bestRaw) else bestRaw.coerceIn(0f, 1f)
-                if (prob < scoreThreshold) continue
-
-                val a = anchors[i]
-                val b = boxes[i]
-                val yc = (b[0] / 10f) * a[0] + a[2]
-                val xc = (b[1] / 10f) * a[1] + a[3]
-                val h = exp((b[2] / 5f).coerceIn(-10f, 10f).toDouble()).toFloat() * a[0]
-                val w = exp((b[3] / 5f).coerceIn(-10f, 10f).toDouble()).toFloat() * a[1]
-
-                val x1 = (xc - w / 2f).coerceIn(0f, 1f)
-                val y1 = (yc - h / 2f).coerceIn(0f, 1f)
-                val x2 = (xc + w / 2f).coerceIn(0f, 1f)
-                val y2 = (yc + h / 2f).coerceIn(0f, 1f)
-                val cw = x2 - x1
-                val ch = y2 - y1
-                if (cw > 0.004f && ch > 0.004f) {
-                    candidates.add(floatArrayOf((x1 + x2) / 2f, (y1 + y2) / 2f, cw, ch, prob, bestClass.toFloat(), prob))
-                }
-            }
-            return candidates
-        }
+        ): List<FloatArray> = YoloPostProcessor.decodeEfficientDetTwoOutputs(
+            scores, boxes, anchors, numClasses, scoreThreshold, allowedClassIndices
+        )
 
         internal fun nmsMultiClasse(
             boxes: List<FloatArray>,
             iouMesmaClasse: Float = 0.45f,
             iouEntreClasses: Float = 0.85f
-        ): List<FloatArray> {
-            val sorted = boxes.sortedByDescending { it[4] }.toMutableList()
-            val result = mutableListOf<FloatArray>()
-            while (sorted.isNotEmpty()) {
-                val best = sorted.removeAt(0)
-                result.add(best)
-                val bestCls = best[5].toInt()
-                sorted.removeAll { other ->
-                    val thresh = if (other[5].toInt() == bestCls) iouMesmaClasse else iouEntreClasses
-                    iouCaixas(best, other) > thresh
-                }
-            }
-            return result
-        }
+        ): List<FloatArray> = YoloPostProcessor.nmsMultiClasse(boxes, iouMesmaClasse, iouEntreClasses)
 
-        private fun iouCaixas(a: FloatArray, b: FloatArray): Float {
-            val ax1 = a[0] - a[2] / 2f; val ay1 = a[1] - a[3] / 2f
-            val ax2 = a[0] + a[2] / 2f; val ay2 = a[1] + a[3] / 2f
-            val bx1 = b[0] - b[2] / 2f; val by1 = b[1] - b[3] / 2f
-            val bx2 = b[0] + b[2] / 2f; val by2 = b[1] + b[3] / 2f
-            val inter = max(0f, min(ax2, bx2) - max(ax1, bx1)) * max(0f, min(ay2, by2) - max(ay1, by1))
-            val union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
-            return if (union <= 0f) 0f else inter / union
-        }
+        internal fun extrairTaskMetadadosUltralytics(textoAscii: String): String? =
+            TfliteMetadataExtractor.extrairTaskMetadadosUltralytics(textoAscii)
 
-        private fun sigmoidFn(x: Float) = (1f / (1f + exp(-x.toDouble()))).toFloat()
+        internal fun extrairTaskDeArquivo(file: File): String? =
+            TfliteMetadataExtractor.extrairTaskDeArquivo(file)
 
-        internal fun extrairTaskMetadadosUltralytics(textoAscii: String): String? {
-            val match = Regex("""(?im)\btask\s*:\s*['"]?(detect|segment|obb|classify|pose)['"]?""").find(textoAscii)
-            return match?.groupValues?.get(1)?.lowercase(java.util.Locale.ROOT)
-        }
+        internal fun parseLabelsDeTextoOuYaml(conteudo: String, nomeArquivo: String = ""): List<String> =
+            TfliteMetadataExtractor.parseLabelsDeTextoOuYaml(conteudo, nomeArquivo)
 
-        internal fun extrairTaskDeArquivo(file: File): String? {
-            return try {
-                val tamanho = file.length()
-                val bytesLer = min(tamanho, 262_144L).toInt()
-                if (bytesLer <= 16) return null
-                val tail = ByteArray(bytesLer)
-                RandomAccessFile(file, "r").use { raf ->
-                    raf.seek(tamanho - bytesLer)
-                    raf.readFully(tail)
-                }
-                extrairTaskMetadadosUltralytics(String(tail, Charsets.UTF_8))
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        internal fun parseLabelsDeTextoOuYaml(conteudo: String, nomeArquivo: String = ""): List<String> {
-            val texto = conteudo.trim()
-            if (texto.isEmpty()) return emptyList()
-
-            val ehYaml = nomeArquivo.endsWith(".yaml", ignoreCase = true) ||
-                nomeArquivo.endsWith(".yml", ignoreCase = true) ||
-                Regex("""(?m)^\s*names\s*:""").containsMatchIn(texto)
-
-            if (ehYaml) {
-                val dictLabels = extrairLabelsMetadadosUltralytics(texto)
-                if (dictLabels.isNotEmpty()) return dictLabels
-
-                val inlineListMatch = Regex("""(?m)^\s*names\s*:\s*\[([^\]]+)\]""").find(texto)
-                if (inlineListMatch != null) {
-                    val itens = inlineListMatch.groupValues[1]
-                        .split(",")
-                        .map { it.trim().trim('\'', '"').trim() }
-                        .filter { it.isNotEmpty() }
-                    if (itens.isNotEmpty()) return itens
-                }
-
-                val linhas = texto.lines()
-                val idxNames = linhas.indexOfFirst { Regex("""^\s*names\s*:\s*(#.*)?$""").matches(it) }
-                if (idxNames >= 0) {
-                    val pares = linkedMapOf<Int, String>()
-                    val listaSeq = mutableListOf<String>()
-                    for (i in (idxNames + 1) until linhas.size) {
-                        val raw = linhas[i]
-                        val trim = raw.trim()
-                        if (trim.isEmpty() || trim.startsWith("#")) continue
-                        if (!raw.startsWith(" ") && !raw.startsWith("\t") && !trim.startsWith("-")) break
-
-                        val mMap = Regex("""^\s*(\d{1,3})\s*:\s*['"]?([^'"#\r\n]+?)['"]?\s*(?:#.*)?$""").find(raw)
-                        if (mMap != null) {
-                            val idx = mMap.groupValues[1].toIntOrNull()
-                            val nome = mMap.groupValues[2].trim()
-                            if (idx != null && nome.isNotEmpty()) pares[idx] = nome
-                            continue
-                        }
-                        val mItem = Regex("""^\s*-\s*['"]?([^'"#\r\n]+?)['"]?\s*(?:#.*)?$""").find(raw)
-                        if (mItem != null) {
-                            val nome = mItem.groupValues[1].trim()
-                            if (nome.isNotEmpty()) listaSeq.add(nome)
-                        }
-                    }
-                    if (pares.isNotEmpty()) {
-                        val maxIdx = pares.keys.maxOrNull() ?: 0
-                        return (0..maxIdx).mapNotNull { pares[it] }
-                    }
-                    if (listaSeq.isNotEmpty()) return listaSeq
-                }
-            }
-
-            return texto.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .toList()
-        }
-
-        internal fun extrairLabelsMetadadosUltralytics(textoAscii: String): List<String> {
-            val idxNames = textoAscii.indexOf("names")
-            val janela = if (idxNames >= 0) {
-                textoAscii.substring(idxNames, min(textoAscii.length, idxNames + 8192))
-            } else {
-                textoAscii
-            }
-            val regexBloco = Regex("""\{([^{}]{3,4096})\}""")
-            val parRegex = Regex("""['"]?(\d{1,3})['"]?\s*:\s*['"]([^'"]{1,80})['"]""")
-
-            for (match in regexBloco.findAll(janela)) {
-                val pares = mutableMapOf<Int, String>()
-                parRegex.findAll(match.groupValues[1]).forEach { m ->
-                    val idx = m.groupValues[1].toIntOrNull()
-                    val nome = m.groupValues[2].trim()
-                    if (idx != null && idx in 0..200 && nome.isNotEmpty() && nome.none { it.isISOControl() }) {
-                        pares[idx] = nome
-                    }
-                }
-                if (pares.isNotEmpty()) {
-                    val maxIdx = pares.keys.maxOrNull() ?: continue
-                    if (pares.size == maxIdx + 1 && pares.containsKey(0)) {
-                        return (0..maxIdx).map { pares[it]!! }
-                    }
-                }
-            }
-            return emptyList()
-        }
+        internal fun extrairLabelsMetadadosUltralytics(textoAscii: String): List<String> =
+            TfliteMetadataExtractor.extrairLabelsMetadadosUltralytics(textoAscii)
 
         internal fun refinarClasseDoencaPorMorfologiaCor(
             classIdx: Int,
@@ -2042,234 +1358,15 @@ class ObjectDetectorHelper(
             y2Tensor: Float,
             probClass1: Float = 0f,
             probClass3: Float = 0f
-        ): Int {
-            val sadioComCompeticao = classIdx == 2 && (probBest < 0.78f && (probClass0 >= 0.16f || probClass1 >= 0.16f || probClass3 >= 0.14f))
-            if (classIdx != 0 && classIdx != 1 && !sadioComCompeticao) {
-                return classIdx
-            }
-            val bw = x2Tensor - x1Tensor
-            val bh = y2Tensor - y1Tensor
-            if (bw < 4f || bh < 4f) return classIdx
+        ): Int = CacaoDiseaseHeuristics.refinarClasseDoencaPorMorfologiaCor(
+            classIdx, probBest, probClass0, pixels, width, height,
+            x1Tensor, y1Tensor, x2Tensor, y2Tensor, probClass1, probClass3
+        )
 
-            val startX = (x1Tensor + bw * 0.15f).toInt().coerceIn(0, width - 1)
-            val endX = (x2Tensor - bw * 0.15f).toInt().coerceIn(startX + 1, width)
-            val startY = (y1Tensor + bh * 0.15f).toInt().coerceIn(0, height - 1)
-            val endY = (y2Tensor - bh * 0.15f).toInt().coerceIn(startY + 1, height)
+        fun classificarRecorteDoencaCacau(bmp: Bitmap, rect: RectF): String =
+            CacaoDiseaseHeuristics.classificarRecorteDoencaCacau(bmp, rect)
 
-            var rSum = 0f
-            var gSum = 0f
-            var bSum = 0f
-            var satSum = 0f
-            var valSum = 0f
-            var darkMatteCount = 0
-            var rustCount = 0
-            var whiteSporeCount = 0
-            var count = 0
-
-            val stepY = ((endY - startY) / 24).coerceAtLeast(1)
-            val stepX = ((endX - startX) / 24).coerceAtLeast(1)
-
-            var y = startY
-            while (y < endY) {
-                val rowOffset = y * width
-                var x = startX
-                while (x < endX) {
-                    val px = pixels[rowOffset + x]
-                    val r = ((px shr 16) and 0xFF) / 255f
-                    val g = ((px shr 8) and 0xFF) / 255f
-                    val b = (px and 0xFF) / 255f
-                    val cmax = maxOf(r, g, b)
-                    val cmin = minOf(r, g, b)
-                    val sat = if (cmax > 0.001f) (cmax - cmin) / cmax else 0f
-                    val rb = r - b
-                    if (cmax < 0.42f || (cmax < 0.58f && sat < 0.38f && rb < 0.22f)) {
-                        darkMatteCount++
-                    }
-                    if (r > g * 1.15f && cmax in 0.22f..0.62f && sat >= 0.30f && rb >= 0.14f) {
-                        rustCount++
-                    }
-                    if (cmax > 0.72f && sat < 0.22f) {
-                        whiteSporeCount++
-                    }
-                    rSum += r
-                    gSum += g
-                    bSum += b
-                    satSum += sat
-                    valSum += cmax
-                    count++
-                    x += stepX
-                }
-                y += stepY
-            }
-
-            if (count == 0) return classIdx
-            val rMean = rSum / count
-            val bMean = bSum / count
-            val satMean = satSum / count
-            val valMean = valSum / count
-            val rbDiff = rMean - bMean
-            val darkMatteRatio = darkMatteCount.toFloat() / count.toFloat()
-            val rustRatio = rustCount.toFloat() / count.toFloat()
-            val whiteSporeRatio = whiteSporeCount.toFloat() / count.toFloat()
-
-            // Assinatura de Monilíase: esporulação pulverulenta branco/creme extensa sobre tecido lesionado
-            if (whiteSporeRatio >= 0.24f && darkMatteRatio >= 0.12f && (classIdx == 0 || classIdx == 1 || probClass1 >= 0.15f)) {
-                return 1
-            }
-
-            // Assinatura de Vassoura de Bruxa: necrose seca escura/fosca ou manchas ferrugíneas mistas
-            val isColdGrayDry = rbDiff < 0.145f && satMean < 0.265f && valMean < 0.68f
-            val isDarkBrownDry = valMean < 0.46f && satMean < 0.45f && rbDiff < 0.24f
-            val isPredominantlyNecroticMatte = darkMatteRatio >= 0.45f && valMean < 0.62f && rbDiff < 0.22f
-            val isRustMummified = rustRatio >= 0.26f && darkMatteRatio >= 0.24f && valMean < 0.62f
-
-            return when (classIdx) {
-                0 -> if (isColdGrayDry || (probClass3 >= 0.08f && (isDarkBrownDry || isPredominantlyNecroticMatte || isRustMummified))) 3 else 0
-                1 -> if ((isColdGrayDry || isPredominantlyNecroticMatte) && whiteSporeRatio < 0.12f && probBest < 0.65f) 3 else 1
-                else -> {
-                    val maxDiseaseProb = maxOf(probClass0, probClass1, probClass3)
-                    val maxDiseaseIdx = when {
-                        probClass1 >= probClass0 && probClass1 >= probClass3 -> 1
-                        probClass3 >= probClass0 && probClass3 >= probClass1 -> 3
-                        else -> 0
-                    }
-                    when {
-                        probClass1 >= 0.16f && whiteSporeRatio >= 0.20f && (darkMatteRatio >= 0.10f || rustRatio >= 0.10f) -> 1
-                        (rbDiff < 0.10f && satMean < 0.20f && valMean < 0.58f) ||
-                            (darkMatteRatio >= 0.55f && valMean < 0.52f && rbDiff < 0.18f) ||
-                            (isRustMummified && probClass3 >= 0.14f) -> 3
-                        probClass0 >= 0.16f && (rustRatio >= 0.20f || (darkMatteRatio >= 0.30f && rbDiff >= 0.12f)) -> 0
-                        maxDiseaseProb >= 0.24f && maxDiseaseProb >= probBest * 0.65f -> maxDiseaseIdx
-                        else -> classIdx
-                    }
-                }
-            }
-        }
-
-        /**
-         * Classificação assistida por recorte para caixas vindas do contador primário
-         * quando o detector secundário de doenças não conseguiu parear no cacho denso.
-         */
-        fun classificarRecorteDoencaCacau(bmp: Bitmap, rect: RectF): String {
-            if (bmp.isRecycled) return "Sadio"
-            val w = bmp.width
-            val h = bmp.height
-            if (w <= 0 || h <= 0) return "Sadio"
-            val x1 = rect.left.coerceIn(0f, (w - 1).toFloat())
-            val y1 = rect.top.coerceIn(0f, (h - 1).toFloat())
-            val x2 = rect.right.coerceIn(x1 + 1f, w.toFloat())
-            val y2 = rect.bottom.coerceIn(y1 + 1f, h.toFloat())
-            val bw = x2 - x1
-            val bh = y2 - y1
-            if (bw < 4f || bh < 4f) return "Sadio"
-
-            val startX = (x1 + bw * 0.2f).toInt().coerceIn(0, w - 1)
-            val endX = (x2 - bw * 0.2f).toInt().coerceIn(startX + 1, w)
-            val startY = (y1 + bh * 0.2f).toInt().coerceIn(0, h - 1)
-            val endY = (y2 - bh * 0.2f).toInt().coerceIn(startY + 1, h)
-            val cropW = (endX - startX).coerceAtLeast(1)
-            val cropH = (endY - startY).coerceAtLeast(1)
-            val cropPixels = IntArray(cropW * cropH)
-            bmp.getPixels(cropPixels, 0, cropW, startX, startY, cropW, cropH)
-            val stepY = (cropH / 16).coerceAtLeast(1)
-            val stepX = (cropW / 16).coerceAtLeast(1)
-
-            var darkCount = 0
-            var whiteSporeCount = 0
-            var brownCount = 0
-            var healthyGreenYellowCount = 0
-            var count = 0
-
-            var y = 0
-            while (y < cropH) {
-                val rowOffset = y * cropW
-                var x = 0
-                while (x < cropW) {
-                    val px = cropPixels[rowOffset + x]
-                    val r = ((px shr 16) and 0xFF) / 255f
-                    val g = ((px shr 8) and 0xFF) / 255f
-                    val b = (px and 0xFF) / 255f
-                    val cmax = maxOf(r, g, b)
-                    val cmin = minOf(r, g, b)
-                    val sat = if (cmax > 0.001f) (cmax - cmin) / cmax else 0f
-                    val rb = r - b
-
-                    if (cmax < 0.36f || (cmax < 0.50f && sat < 0.28f && rb < 0.16f)) darkCount++
-                    if (cmax > 0.74f && sat < 0.20f) whiteSporeCount++
-                    if (r > g * 1.15f && cmax in 0.20f..0.70f && rb >= 0.14f && sat >= 0.26f) brownCount++
-                    if (g >= r * 0.88f && cmax >= 0.32f && (g - b) >= 0.12f) healthyGreenYellowCount++
-                    count++
-                    x += stepX
-                }
-                y += stepY
-            }
-            if (count == 0) return "Sadio"
-            val darkRatio = darkCount.toFloat() / count
-            val sporeRatio = whiteSporeCount.toFloat() / count
-            val brownRatio = brownCount.toFloat() / count
-            val healthyRatio = healthyGreenYellowCount.toFloat() / count
-
-            return when {
-                sporeRatio >= 0.24f && (darkRatio >= 0.12f || brownRatio >= 0.12f) -> "Moniliase"
-                darkRatio >= 0.52f && brownRatio < 0.25f -> "VassouraBruxa"
-                (brownRatio >= 0.42f && darkRatio < 0.35f) ||
-                    (brownRatio >= 0.22f && (brownRatio + darkRatio) >= 0.55f && healthyRatio < 0.35f) -> "PodridaoParda"
-                darkRatio >= 0.55f -> "VassouraBruxa"
-                else -> "Sadio"
-            }
-        }
-
-        /**
-         * Extrai rótulos (labelmap.txt / labels.txt) eventualmente embutidos nos metadados ZIP do .tflite.
-         */
-        fun extractLabelsFromFile(file: File): List<String> {
-            val labels = mutableListOf<String>()
-            try {
-                java.util.zip.ZipFile(file).use { zip ->
-                    val entries = zip.entries()
-                    while (entries.hasMoreElements()) {
-                        val entry = entries.nextElement()
-                        if (!entry.isDirectory &&
-                            ImportadorPlanilhaUniversal.isSafeZipEntryName(entry.name) &&
-                            entry.name.contains("label", ignoreCase = true)
-                        ) {
-                            zip.getInputStream(entry).use { entryStream ->
-                                val bytes = ImportadorPlanilhaUniversal.readZipEntryBounded(entryStream, 512 * 1024)
-                                if (bytes != null) {
-                                    String(bytes, Charsets.UTF_8).lineSequence().forEach { line ->
-                                        val trimmed = line.trim()
-                                        if (trimmed.isNotEmpty()) labels.add(trimmed)
-                                    }
-                                }
-                            }
-                            if (labels.isNotEmpty()) break
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Metadados opcionais (nem todo .tflite traz bloco ZIP anexado)
-            }
-            if (labels.isEmpty()) {
-                try {
-                    val tamanho = file.length()
-                    val bytesLer = min(tamanho, 262_144L).toInt()
-                    if (bytesLer > 32) {
-                        val tail = ByteArray(bytesLer)
-                        RandomAccessFile(file, "r").use { raf ->
-                            raf.seek(tamanho - bytesLer)
-                            raf.readFully(tail)
-                        }
-                        val tailText = String(tail, Charsets.UTF_8)
-                        labels.addAll(extrairLabelsMetadadosUltralytics(tailText))
-                    }
-                } catch (_: Exception) {
-                    // Metadados opcionais
-                }
-            }
-            if (labels.isEmpty() && file.name.equals("detector_doenca.tflite", ignoreCase = true)) {
-                labels.addAll(DEFAULT_4CLASS_DOENCA_LABELS)
-            }
-            return labels
-        }
+        fun extractLabelsFromFile(file: File): List<String> =
+            TfliteMetadataExtractor.extractLabelsFromFile(file)
     }
 }
